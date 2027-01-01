@@ -1,0 +1,6 @@
+{
+  "name": "Marwat Voice Assistant",
+  "description": "Elder-friendly Roman Urdu and English voice assistant for everyday phone calls, WhatsApp, SMS, alarms, torch, apps, and Gemini AI answers.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
