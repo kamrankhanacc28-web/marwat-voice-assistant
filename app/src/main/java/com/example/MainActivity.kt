@@ -277,6 +277,8 @@ private fun MarwatAssistantApp(viewModel: AssistantViewModel) {
                                 onQuickAlarm = viewModel::triggerQuickAlarmPrompt,
                                 onQuickTorch = viewModel::toggleTorchDirect,
                                 onQuickApps = { navigateToTab(AppRoutes.APPS) },
+                                onSelectSuggestedContact = viewModel::onContactSuggestionSelected,
+                                onDismissSuggestions = viewModel::dismissContactSuggestions,
                                 onDismissBanner = viewModel::dismissStatusBanner
                             )
                         }
@@ -317,6 +319,8 @@ private fun MarwatAssistantApp(viewModel: AssistantViewModel) {
                                 state = state,
                                 onSelectSim = viewModel::setDefaultSim,
                                 onSelectLanguage = viewModel::setLanguage,
+                                onSelectVoicePreference = viewModel::setVoicePreference,
+                                onPreviewVoice = viewModel::previewVoice,
                                 onToggleVoiceReply = viewModel::setVoiceReplyEnabled,
                                 onToggleLargeText = viewModel::setLargeTextEnabled,
                                 onRequestPermission = viewModel::showPermissionRationale,

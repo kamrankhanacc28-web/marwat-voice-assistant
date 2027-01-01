@@ -6,7 +6,13 @@ import com.example.domain.DeviceContact
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.Locale
+import kotlin.math.max
 import kotlin.math.min
+
+data class ContactSearchResult(
+    val confidentMatches: List<DeviceContact>,
+    val suggestions: List<DeviceContact>
+)
 
 object ContactsHelper {
 
@@ -74,41 +80,166 @@ object ContactsHelper {
         }
     }
 
-    fun fuzzyMatch(contacts: List<DeviceContact>, query: String, maxResults: Int = 5): List<DeviceContact> {
-        val cleanQuery = query.trim().lowercase(Locale.ROOT)
-        if (cleanQuery.isEmpty()) return emptyList()
+    /**
+     * Multi-signal Roman Urdu / English contact matcher:
+     * Handles exact, starts-with, contains, joined vs split words ("aminjan" vs "Amin Jan"),
+     * Roman Urdu phonetic equivalents ("aminjan" vs "Ameen Jan"), token overlap, and edit distance.
+     *
+     * Returns confidentMatches (score >= 70) when clear, or closest suggestions (score >= 38)
+     * so the UI can ask "Kya aap ka matlab ye hai?" with big tappable buttons.
+     */
+    fun searchContacts(
+        contacts: List<DeviceContact>,
+        query: String,
+        maxResults: Int = 5
+    ): ContactSearchResult {
+        val cleanQuery = normalizeText(query)
+        if (cleanQuery.isEmpty()) return ContactSearchResult(emptyList(), emptyList())
+
+        val queryCompact = cleanQuery.replace(" ", "")
+        val queryPhonetic = phoneticKey(queryCompact)
+        val queryTokens = cleanQuery.split(" ").filter { it.isNotBlank() }
+        val queryDigits = query.filter { it.isDigit() }
 
         val scored = contacts.mapNotNull { contact ->
-            val nameLower = contact.name.lowercase(Locale.ROOT)
-            val tokens = nameLower.split(Regex("\\s+")).filter { it.isNotBlank() }
+            val score = scoreContact(contact, cleanQuery, queryCompact, queryPhonetic, queryTokens, queryDigits)
+            if (score >= 38) contact to score else null
+        }.sortedWith(compareByDescending<Pair<DeviceContact, Int>> { it.second }.thenBy { it.first.name })
 
-            val score = when {
-                nameLower == cleanQuery -> 100
-                nameLower.startsWith(cleanQuery) -> 92
-                tokens.any { it == cleanQuery } -> 88
-                tokens.any { it.startsWith(cleanQuery) } -> 80
-                nameLower.contains(cleanQuery) -> 72
-                contact.normalizedNumber.contains(cleanQuery.filter { it.isDigit() }.ifEmpty { "___" }) -> 70
-                else -> {
-                    val bestWordDist = tokens.minOfOrNull { token -> levenshtein(token, cleanQuery) } ?: 99
-                    val fullDist = levenshtein(nameLower, cleanQuery)
-                    val best = min(bestWordDist, fullDist)
-                    val maxAllowed = when {
-                        cleanQuery.length <= 3 -> 1
-                        cleanQuery.length <= 6 -> 2
-                        else -> 3
-                    }
-                    if (best <= maxAllowed) 65 - (best * 12) else 0
-                }
-            }
+        val confident = scored.filter { it.second >= 70 }.take(maxResults).map { it.first }
+        val suggestions = scored.take(4).map { it.first }
 
-            if (score > 0) contact to score else null
+        return if (confident.isNotEmpty()) {
+            ContactSearchResult(confidentMatches = confident, suggestions = emptyList())
+        } else {
+            ContactSearchResult(confidentMatches = emptyList(), suggestions = suggestions)
+        }
+    }
+
+    fun fuzzyMatch(contacts: List<DeviceContact>, query: String, maxResults: Int = 5): List<DeviceContact> {
+        val result = searchContacts(contacts, query, maxResults)
+        return result.confidentMatches.ifEmpty { result.suggestions }
+    }
+
+    private fun scoreContact(
+        contact: DeviceContact,
+        query: String,
+        queryCompact: String,
+        queryPhonetic: String,
+        queryTokens: List<String>,
+        queryDigits: String
+    ): Int {
+        val nameNorm = normalizeText(contact.name)
+        if (nameNorm.isEmpty()) return 0
+
+        val nameCompact = nameNorm.replace(" ", "")
+        val namePhonetic = phoneticKey(nameCompact)
+        val nameTokens = nameNorm.split(" ").filter { it.isNotBlank() }
+        val nameTokenPhonetics = nameTokens.map { phoneticKey(it) }
+
+        // Direct exact/prefix/compact/phonetic tiers
+        var bestScore = when {
+            nameNorm == query -> 100
+            nameCompact == queryCompact -> 96
+            nameNorm.startsWith(query) || nameCompact.startsWith(queryCompact) -> 93
+            queryPhonetic.length >= 3 && namePhonetic == queryPhonetic -> 92
+            nameTokens.any { it == query } -> 88
+            queryPhonetic.length >= 3 && namePhonetic.startsWith(queryPhonetic) -> 85
+            nameTokens.any { it.startsWith(query) } -> 82
+            queryPhonetic.length >= 3 && nameTokenPhonetics.any { it == queryPhonetic } -> 81
+            nameNorm.contains(query) || nameCompact.contains(queryCompact) -> 76
+            queryPhonetic.length >= 4 && namePhonetic.contains(queryPhonetic) -> 74
+            queryDigits.length >= 4 && contact.normalizedNumber.contains(queryDigits) -> 70
+            else -> 0
         }
 
-        return scored
-            .sortedWith(compareByDescending<Pair<DeviceContact, Int>> { it.second }.thenBy { it.first.name })
-            .take(maxResults)
-            .map { it.first }
+        // Token overlap bonus (handles reversed/partial names like "Jan Amin" vs "Amin Jan")
+        if (bestScore < 80 && queryTokens.size > 1) {
+            val matchedTokens = queryTokens.count { qt ->
+                val qtPh = phoneticKey(qt)
+                nameTokens.any { nt ->
+                    nt.startsWith(qt) || (qtPh.length >= 3 && phoneticKey(nt) == qtPh)
+                }
+            }
+            if (matchedTokens == queryTokens.size) {
+                bestScore = max(bestScore, 84)
+            } else if (matchedTokens > 0) {
+                bestScore = max(bestScore, 52 + matchedTokens * 10)
+            }
+        }
+
+        // Edit distance & similarity ratio across full, compact, phonetic, and individual words
+        val compactSim = similarityScore(queryCompact, nameCompact)
+        val phoneticSim = if (queryPhonetic.length >= 3 && namePhonetic.length >= 3) {
+            similarityScore(queryPhonetic, namePhonetic)
+        } else 0
+        val tokenSim = max(
+            nameTokens.maxOfOrNull { similarityScore(queryCompact, it) } ?: 0,
+            nameTokenPhonetics.maxOfOrNull {
+                if (queryPhonetic.length >= 3) similarityScore(queryPhonetic, it) else 0
+            } ?: 0
+        )
+
+        val simBest = maxOf(compactSim, phoneticSim, tokenSim)
+        val mappedSimScore = when {
+            simBest >= 88 -> 82
+            simBest >= 76 -> 72
+            simBest >= 62 -> 56
+            simBest >= 50 -> 44
+            else -> 0
+        }
+        return max(bestScore, mappedSimScore)
+    }
+
+    private fun normalizeText(raw: String): String {
+        return raw.trim()
+            .lowercase(Locale.ROOT)
+            .replace(Regex("[^a-z0-9\\s]"), " ")
+            .replace(Regex("\\s+"), " ")
+            .trim()
+    }
+
+    /**
+     * Lightweight Roman Urdu phonetic normalizer so "aminjan" matches "Ameen Jan", "AminJaan", etc.
+     */
+    fun phoneticKey(input: String): String {
+        if (input.isEmpty()) return ""
+        var s = input.lowercase(Locale.ROOT)
+            .replace("ee", "i")
+            .replace("ea", "i")
+            .replace("ie", "i")
+            .replace("oo", "u")
+            .replace("ou", "u")
+            .replace("aa", "a")
+            .replace("ae", "e")
+            .replace("ph", "f")
+            .replace("kh", "k")
+            .replace("gh", "g")
+            .replace("zh", "z")
+            .replace("th", "t")
+            .replace("dh", "d")
+            .replace("q", "k")
+            .replace("w", "v")
+            .replace("z", "z")
+            .replace(Regex("[^a-z0-9]"), "")
+
+        // Collapse repeated adjacent letters ("ammeen" -> "amen", "jaan" -> "jan")
+        val collapsed = StringBuilder(s.length)
+        var last = '\u0000'
+        for (ch in s) {
+            if (ch != last) {
+                collapsed.append(ch)
+                last = ch
+            }
+        }
+        return collapsed.toString()
+    }
+
+    private fun similarityScore(a: String, b: String): Int {
+        if (a.isEmpty() || b.isEmpty()) return 0
+        val dist = levenshtein(a, b)
+        val maxLen = max(a.length, b.length)
+        return (((maxLen - dist).toFloat() / maxLen.toFloat()) * 100f).toInt().coerceIn(0, 100)
     }
 
     private fun levenshtein(a: String, b: String): Int {

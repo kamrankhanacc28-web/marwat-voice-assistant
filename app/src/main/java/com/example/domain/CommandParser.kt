@@ -26,6 +26,22 @@ sealed interface ParsedCommand {
     data class AiQuestion(val question: String) : ParsedCommand
 }
 
+/**
+ * Offline Roman Urdu + English rule-based voice command parser.
+ *
+ * Example parses:
+ * - "aminjan ko call kro" -> ParsedCommand.Call(target = "aminjan", simSlotHint = null)
+ * - "Ali ko SIM 2 se call karo" -> ParsedCommand.Call(target = "Ali", simSlotHint = 1)
+ * - "Zain ko pehli sim se phone kro" -> ParsedCommand.Call(target = "Zain", simSlotHint = 0)
+ * - "Ami ko WhatsApp par message bhejo ke main aa raha hoon" ->
+ *     ParsedCommand.WhatsAppMessage(target = "Ami", message = "main aa raha hoon")
+ * - "Bilal ko SMS bejo ke main pahunch gaya" ->
+ *     ParsedCommand.SmsMessage(target = "Bilal", message = "main pahunch gaya")
+ * - "Ameen ko call milao" -> ParsedCommand.Call(target = "Ameen", simSlotHint = null)
+ * - "Subah 7 baje alarm lagao" -> ParsedCommand.SetAlarm(hour24 = 7, minute = 0, ...)
+ * - "Torch on karo" -> ParsedCommand.ToggleTorch(turnOn = true)
+ * - "Facebook kholo" -> ParsedCommand.OpenApp(QuickAppTarget.FACEBOOK)
+ */
 object CommandParser {
 
     private val URDU_DIGIT_WORDS = mapOf(
@@ -54,6 +70,51 @@ object CommandParser {
         "das" to 10, "ten" to 10,
         "gyarah" to 11, "gyara" to 11, "eleven" to 11,
         "barah" to 12, "bara" to 12, "twelve" to 12
+    )
+
+    // Multi-word phrases removed before token-level cleanup (longest first)
+    private val SIM_PHRASE_PATTERNS = listOf(
+        Regex("\\b(?:pehli|first|1st)\\s*sim\\b", RegexOption.IGNORE_CASE),
+        Regex("\\b(?:doosri|dusri|second|2nd)\\s*sim\\b", RegexOption.IGNORE_CASE),
+        Regex("\\bsim\\s*(?:number\\s*)?(?:1|2|one|two|ek|aik|do)\\s*(?:se|say|sy)?\\b", RegexOption.IGNORE_CASE),
+        Regex("\\bsim\\s*se\\b", RegexOption.IGNORE_CASE),
+        Regex("\\bsim[12]\\b", RegexOption.IGNORE_CASE)
+    )
+
+    private val CALL_PHRASE_PATTERNS = listOf(
+        Regex("\\bko\\s+(?:call|kal|phone|fone)\\s+(?:karo|kro|kardo|krdo|kar\\s+do|kr\\s+do|lagao|laga\\s+do|milao|mila\\s+do)\\b", RegexOption.IGNORE_CASE),
+        Regex("\\bse\\s+(?:call|kal|phone|fone)\\s+(?:karo|kro|kardo|krdo|kar\\s+do|kr\\s+do|lagao|milao)\\b", RegexOption.IGNORE_CASE),
+        Regex("\\bko\\s+(?:mila\\s+do|milado|milao|laga\\s+do|lagao)\\b", RegexOption.IGNORE_CASE),
+        Regex("\\b(?:call|kal|phone|fone)\\s+(?:karo|kro|kardo|krdo|kar\\s+do|kr\\s+do|lagao|laga\\s+do|milao|mila\\s+do)\\b", RegexOption.IGNORE_CASE),
+        Regex("\\bse\\s+(?:call|kal|phone|fone)\\b", RegexOption.IGNORE_CASE),
+        Regex("\\b(?:kar\\s+do|kr\\s+do|mila\\s+do|laga\\s+do)\\b", RegexOption.IGNORE_CASE)
+    )
+
+    private val CALL_STOP_WORDS = setOf(
+        "call", "kal", "dial", "phone", "fone", "ring", "rabta",
+        "mila", "milao", "milado", "lagao", "laga", "lagado",
+        "karo", "kro", "kr", "kar", "do", "kardo", "krdo", "kijiye", "krein", "karein",
+        "ko", "to", "se", "say", "sy", "from", "via", "on", "par", "pe", "per",
+        "sim", "one", "two", "ek", "aik", "pehli", "doosri", "dusri", "first", "second", "1", "2",
+        "please", "plz", "zara", "number", "num", "abhi", "foran", "bhai", "ji", "yaar", "ya"
+    )
+
+    private val WHATSAPP_STOP_WORDS = setOf(
+        "whatsapp", "whats", "app", "watsap", "watsapp", "whatsup", "whatsap", "wa",
+        "par", "pe", "per", "on", "via", "in", "mein", "me",
+        "message", "msg", "massage", "mesg", "sms", "text",
+        "bhejo", "bejo", "bhej", "bhejdo", "bejdoh", "send", "likho",
+        "karo", "kro", "kr", "kar", "do", "kardo", "krdo",
+        "ko", "to", "a", "an", "open", "kholo",
+        "please", "plz", "zara", "bhai", "ji", "abhi"
+    )
+
+    private val SMS_STOP_WORDS = setOf(
+        "sms", "message", "msg", "massage", "mesg", "text",
+        "bhejo", "bejo", "bhej", "bhejdo", "send", "likho",
+        "karo", "kro", "kr", "kar", "do", "kardo", "krdo",
+        "ko", "to", "a", "an", "on", "via", "par", "pe", "per",
+        "please", "plz", "zara", "bhai", "ji", "abhi"
     )
 
     fun parse(rawInput: String): ParsedCommand {
@@ -91,20 +152,20 @@ object CommandParser {
             return ParsedCommand.OpenAppsScreen
         }
 
-        // 3. Alarm / Reminder (before general messaging so "alarm lagao" stays offline)
+        // 3. Alarm / Reminder (before call/kal so "kal 6 baje alarm" stays Alarm)
         if (isAlarmIntent(lower)) {
             parseAlarm(cleaned, lower)?.let { return it }
         }
 
         // 4. WhatsApp message
         if (isWhatsAppIntent(lower)) {
-            parseWhatsApp(cleaned, lower)?.let { return it }
+            parseWhatsApp(cleaned)?.let { return it }
             return ParsedCommand.OpenApp(QuickAppTarget.WHATSAPP)
         }
 
         // 5. SMS message
         if (isSmsIntent(lower)) {
-            parseSms(cleaned, lower)?.let { return it }
+            parseSms(cleaned)?.let { return it }
         }
 
         // 6. Call command
@@ -131,7 +192,6 @@ object CommandParser {
         val turnOff = matchesAny(lower, "off", "band", "bujha", "close", "stop", "disable", "khatam")
         val turnOn = matchesAny(lower, "on", "chala", "jala", "khol", "open", "start", "enable", "laga")
 
-        // Avoid catching generic "light" questions like "speed of light"
         if (lower.contains("light") && !lower.contains("flash") && !lower.contains("torch") && !turnOn && !turnOff) {
             return null
         }
@@ -152,7 +212,6 @@ object CommandParser {
         val isAfternoon = matchesAny(lower, "dopahar", "duphar", "afternoon", "zohr", "asr")
         val isEvening = matchesAny(lower, "shaam", "sham", "evening", "maghrib", "raat", "rat", "night", "isha", "pm", "p.m")
 
-        // Relative duration: "10 minute baad reminder" / "in 5 minutes"
         val relativeMin = Regex("(\\d{1,3})\\s*(?:min|minute|minutes|mint)").find(lower)?.groupValues?.get(1)?.toIntOrNull()
         val relativeHr = Regex("(\\d{1,2})\\s*(?:hour|hours|ghanta|ghante)").find(lower)?.groupValues?.get(1)?.toIntOrNull()
         if ((relativeMin != null || relativeHr != null) && matchesAny(lower, "baad", "after", "in ")) {
@@ -167,7 +226,6 @@ object CommandParser {
             )
         }
 
-        // Standard numeric time: "7:30", "7.30", "7 baje", "7 am", "7 pm"
         val colonMatch = Regex("\\b(\\d{1,2})[:.](\\d{2})\\s*(am|pm|a\\.m\\.?|p\\.m\\.?)?").find(lower)
         var hour: Int? = null
         var minute = 0
@@ -185,7 +243,6 @@ object CommandParser {
                     minute = 30
                 }
             } else {
-                // Urdu spoken word hour: "saat baje"
                 for ((word, value) in URDU_HOUR_WORDS) {
                     if (Regex("\\b$word\\s*(?:baje|bja|am|pm)").containsMatchIn(lower)) {
                         hour = value
@@ -197,7 +254,6 @@ object CommandParser {
         }
 
         if (hour == null) {
-            // Fallback single number 1..12 with alarm keyword
             val anyNum = Regex("\\b(1[0-2]|0?[1-9]|1[3-9]|2[0-3])\\b").find(lower)
             hour = anyNum?.groupValues?.get(1)?.toIntOrNull() ?: return null
         }
@@ -240,30 +296,12 @@ object CommandParser {
     }
 
     private fun isWhatsAppIntent(lower: String): Boolean {
-        return matchesAny(lower, "whatsapp", "whats app", "watsap", "whatsup")
+        return matchesAny(lower, "whatsapp", "whats app", "watsap", "watsapp", "whatsup", "whatsap")
     }
 
-    private fun parseWhatsApp(original: String, lower: String): ParsedCommand.WhatsAppMessage? {
-        // Common Roman Urdu patterns:
-        // "Ali ko WhatsApp par message bhejo ke main aa raha hoon"
-        // "WhatsApp message to Ali saying hello"
-        // "WhatsApp Ali hello how are you"
-        val messageSplit = Regex("\\b(?:ke|k|keh|saying|say|likho|text)\\b", RegexOption.IGNORE_CASE)
-            .split(original, limit = 2)
-
-        val header = messageSplit.firstOrNull().orEmpty()
-        val message = messageSplit.getOrNull(1)?.trim().orEmpty()
-
-        val target = extractContactName(
-            header,
-            stripWords = listOf(
-                "whatsapp", "whats app", "watsap", "whatsup", "par", "pe", "per",
-                "message", "msg", "sms", "bhejo", "bhej", "send", "karo", "krdo",
-                "kardo", "ko", "to", "a", "an", "on", "via", "open", "kholo", "likho",
-                "please", "zara", "bhai", "ji", "mubarak"
-            )
-        )
-
+    private fun parseWhatsApp(original: String): ParsedCommand.WhatsAppMessage? {
+        val (header, message) = splitMessageHeaderAndBody(original)
+        val target = extractRecipientName(header, WHATSAPP_STOP_WORDS, preferBeforeKo = true)
         if (target.isBlank()) return null
         return ParsedCommand.WhatsAppMessage(
             target = resolveSpokenNumberIfAny(target),
@@ -272,25 +310,18 @@ object CommandParser {
     }
 
     private fun isSmsIntent(lower: String): Boolean {
-        return matchesAny(lower, "sms", "text message", "message bhejo", "msg bhejo", "send message", "send sms", "message karo") &&
-            !isWhatsAppIntent(lower)
+        return matchesAny(
+            lower,
+            "sms", "text message",
+            "message bhejo", "message bejo", "msg bhejo", "msg bejo",
+            "send message", "send sms",
+            "message karo", "message kro", "msg karo", "msg kro"
+        ) && !isWhatsAppIntent(lower)
     }
 
-    private fun parseSms(original: String, lower: String): ParsedCommand.SmsMessage? {
-        val messageSplit = Regex("\\b(?:ke|k|keh|saying|say|likho|text)\\b", RegexOption.IGNORE_CASE)
-            .split(original, limit = 2)
-
-        val header = messageSplit.firstOrNull().orEmpty()
-        val message = messageSplit.getOrNull(1)?.trim().orEmpty()
-
-        val target = extractContactName(
-            header,
-            stripWords = listOf(
-                "sms", "message", "msg", "text", "bhejo", "bhej", "send", "karo",
-                "kardo", "krdo", "ko", "to", "a", "an", "on", "via", "likho",
-                "please", "zara", "par", "pe"
-            )
-        )
+    private fun parseSms(original: String): ParsedCommand.SmsMessage? {
+        val (header, message) = splitMessageHeaderAndBody(original)
+        val target = extractRecipientName(header, SMS_STOP_WORDS, preferBeforeKo = true)
         if (target.isBlank()) return null
         return ParsedCommand.SmsMessage(
             target = resolveSpokenNumberIfAny(target),
@@ -298,32 +329,52 @@ object CommandParser {
         )
     }
 
+    private fun splitMessageHeaderAndBody(original: String): Pair<String, String> {
+        val parts = Regex(
+            "\\b(?:ke|k|keh|batao|btao|kaho|bol|saying|say|likho|text)\\b",
+            RegexOption.IGNORE_CASE
+        ).split(original, limit = 2)
+        val header = parts.firstOrNull().orEmpty().trim()
+        val body = parts.getOrNull(1)?.trim().orEmpty()
+        return header to body
+    }
+
     private fun isCallIntent(lower: String): Boolean {
-        return matchesAny(lower, "call", "dial", "phone karo", "fone karo", "ring", "mila", "rabta")
+        if (matchesAny(lower, "call", "dial", "phone", "fone", "ring", "mila", "milao", "milado", "rabta")) {
+            return true
+        }
+        // Variant spelling: "kal" used as "call" in phrases like "Ali ko kal karo/kro"
+        return Regex("\\bkal\\s+(?:karo|kro|kardo|krdo|kar\\s+do|kr\\s+do|lagao|milao)\\b").containsMatchIn(lower) ||
+            Regex("\\bko\\s+kal\\b").containsMatchIn(lower)
     }
 
     private fun parseCall(original: String, lower: String): ParsedCommand.Call? {
         val simSlotHint = when {
-            matchesAny(lower, "sim 1", "sim one", "sim ek", "pehli sim", "sim1") -> 0
-            matchesAny(lower, "sim 2", "sim two", "sim do", "doosri sim", "dusri sim", "sim2") -> 1
+            Regex("\\b(?:sim\\s*(?:1|one|ek|aik)|pehli\\s*sim|first\\s*sim|1st\\s*sim|sim1)\\b").containsMatchIn(lower) -> 0
+            Regex("\\b(?:sim\\s*(?:2|two|do)|doosri\\s*sim|dusri\\s*sim|second\\s*sim|2nd\\s*sim|sim2)\\b").containsMatchIn(lower) -> 1
             else -> null
         }
 
-        val cleanedForTarget = original
-            .replace(Regex("sim\\s*(?:1|2|one|two|ek|do)", RegexOption.IGNORE_CASE), " ")
-            .replace(Regex("(?:pehli|doosri|dusri)\\s*sim", RegexOption.IGNORE_CASE), " ")
-            .replace(Regex("\\b(?:se|say|sy|from|via)\\b", RegexOption.IGNORE_CASE), " ")
-
-        val target = extractContactName(
-            cleanedForTarget,
-            stripWords = listOf(
-                "call", "dial", "phone", "fone", "ring", "mila", "milao",
-                "karo", "kardo", "krdo", "lagao", "laga", "ko", "to", "please",
-                "zara", "bhai", "ji", "number"
+        var working = original
+        // Strip SIM phrases first so digits like "1"/"2" never leak into contact name
+        for (pattern in SIM_PHRASE_PATTERNS) {
+            working = working.replace(pattern, " ")
+        }
+        // If user said "<name> ko ...", preserve the name before "ko" cleanly
+        val beforeKo = extractBeforeKoIfMeaningful(working, CALL_STOP_WORDS)
+        if (!beforeKo.isNullOrBlank()) {
+            return ParsedCommand.Call(
+                target = resolveSpokenNumberIfAny(beforeKo),
+                simSlotHint = simSlotHint
             )
-        )
+        }
 
+        for (pattern in CALL_PHRASE_PATTERNS) {
+            working = working.replace(pattern, " ")
+        }
+        val target = extractRecipientName(working, CALL_STOP_WORDS, preferBeforeKo = false)
         if (target.isBlank()) return null
+
         return ParsedCommand.Call(
             target = resolveSpokenNumberIfAny(target),
             simSlotHint = simSlotHint
@@ -331,7 +382,7 @@ object CommandParser {
     }
 
     private fun parseOpenApp(lower: String): ParsedCommand.OpenApp? {
-        val wantsOpen = matchesAny(lower, "kholo", "khol", "open", "chala", "chalao", "start", "launch", "shuru", "on karo")
+        val wantsOpen = matchesAny(lower, "kholo", "khol", "open", "chala", "chalao", "start", "launch", "shuru", "on karo", "on kro")
         if (!wantsOpen) return null
 
         for (target in QuickAppTarget.entries) {
@@ -342,16 +393,37 @@ object CommandParser {
         return null
     }
 
-    private fun extractContactName(text: String, stripWords: List<String>): String {
-        val tokens = text
-            .replace(Regex("[,.;:!?\"']"), " ")
+    private fun extractBeforeKoIfMeaningful(text: String, stopWords: Set<String>): String? {
+        val koMatch = Regex("\\bko\\b", RegexOption.IGNORE_CASE).find(text) ?: return null
+        val before = text.substring(0, koMatch.range.first).trim()
+        val cleaned = cleanTokens(before, stopWords)
+        return cleaned.takeIf { it.isNotBlank() }
+    }
+
+    private fun extractRecipientName(text: String, stopWords: Set<String>, preferBeforeKo: Boolean): String {
+        if (preferBeforeKo) {
+            extractBeforeKoIfMeaningful(text, stopWords)?.let { return it }
+        }
+        var working = text
+        for (pattern in SIM_PHRASE_PATTERNS) {
+            working = working.replace(pattern, " ")
+        }
+        for (pattern in CALL_PHRASE_PATTERNS) {
+            working = working.replace(pattern, " ")
+        }
+        return cleanTokens(working, stopWords)
+    }
+
+    private fun cleanTokens(text: String, stopWords: Set<String>): String {
+        return text
+            .replace(Regex("[,.;:!?\"'()\\[\\]]"), " ")
             .trim()
             .split(Regex("\\s+"))
-            .filter { it.isNotBlank() }
-
-        val stripSet = stripWords.toSet()
-        val kept = tokens.filterNot { token -> token.lowercase(Locale.ROOT) in stripSet }
-        return kept.joinToString(" ").trim()
+            .filter { token ->
+                token.isNotBlank() && token.lowercase(Locale.ROOT) !in stopWords
+            }
+            .joinToString(" ")
+            .trim()
     }
 
     fun resolveSpokenNumberIfAny(text: String): String {

@@ -8,6 +8,12 @@ enum class AppLanguage(val code: String, val displayLabel: String) {
     ENGLISH("en", "English")
 }
 
+enum class VoicePreference(val id: String, val labelUrdu: String, val labelEnglish: String) {
+    AUTO("auto", "Auto", "Auto"),
+    URDU("ur", "Urdu", "Urdu"),
+    ENGLISH("en", "English", "English")
+}
+
 enum class SimChoice(val slotIndex: Int, val labelUrdu: String, val labelEnglish: String) {
     ASK(-1, "Har baar poochein", "Ask every time"),
     SIM_1(0, "SIM 1", "SIM 1"),
@@ -42,6 +48,15 @@ data class DeviceContact(
 )
 
 @Immutable
+data class ContactSuggestionState(
+    val queryName: String,
+    val actionCategory: ActionCategory,
+    val suggestions: List<DeviceContact>,
+    val message: String = "",
+    val simSlot: Int = 0
+)
+
+@Immutable
 data class SimOption(
     val slotIndex: Int,
     val displayName: String,
@@ -53,6 +68,7 @@ data class SimOption(
 data class AppSettings(
     val defaultSim: SimChoice = SimChoice.ASK,
     val language: AppLanguage = AppLanguage.ROMAN_URDU,
+    val voicePreference: VoicePreference = VoicePreference.AUTO,
     val voiceReplyEnabled: Boolean = true,
     val largeTextEnabled: Boolean = false
 )
@@ -120,7 +136,7 @@ enum class QuickAppTarget(
         id = "whatsapp",
         labelUrdu = "WhatsApp",
         labelEnglish = "WhatsApp",
-        keywords = listOf("whatsapp", "whats app", "watsap", "whatsup"),
+        keywords = listOf("whatsapp", "whats app", "watsap", "watsapp", "whatsup"),
         packages = listOf("com.whatsapp", "com.whatsapp.w4b")
     ),
     YOUTUBE(

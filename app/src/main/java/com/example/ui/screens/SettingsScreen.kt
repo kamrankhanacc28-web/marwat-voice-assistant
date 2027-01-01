@@ -53,6 +53,7 @@ import com.example.R
 import com.example.domain.AppLanguage
 import com.example.domain.PermissionRequestReason
 import com.example.domain.SimChoice
+import com.example.domain.VoicePreference
 import com.example.ui.components.MarwatGradientHeader
 import com.example.ui.theme.CallGreen
 import com.example.ui.theme.CallGreenSoft
@@ -64,6 +65,8 @@ fun SettingsScreen(
     state: AssistantUiState,
     onSelectSim: (SimChoice) -> Unit,
     onSelectLanguage: (AppLanguage) -> Unit,
+    onSelectVoicePreference: (VoicePreference) -> Unit,
+    onPreviewVoice: () -> Unit,
     onToggleVoiceReply: (Boolean) -> Unit,
     onToggleLargeText: (Boolean) -> Unit,
     onRequestPermission: (PermissionRequestReason) -> Unit,
@@ -183,6 +186,85 @@ fun SettingsScreen(
                             }
                         }
                     }
+                }
+            }
+        }
+
+        // Voice / Awaaz selection section
+        item(key = "voice_section") {
+            SettingsCard(
+                title = if (isUrdu) "Awaaz / Reply Voice" else "Assistant Reply Voice",
+                icon = Icons.Rounded.VolumeUp
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    VoicePreference.entries.forEach { pref ->
+                        val selected = state.settings.voicePreference == pref
+                        val bgColor by animateColorAsState(
+                            targetValue = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                            animationSpec = tween(200),
+                            label = "voice_bg"
+                        )
+                        val inkColor by animateColorAsState(
+                            targetValue = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
+                            animationSpec = tween(200),
+                            label = "voice_ink"
+                        )
+                        Surface(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(54.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .clickable { onSelectVoicePreference(pref) }
+                                .testTag("settings_voice_${pref.id}"),
+                            shape = RoundedCornerShape(16.dp),
+                            color = bgColor,
+                            border = BorderStroke(
+                                1.dp,
+                                if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant
+                            )
+                        ) {
+                            Box(contentAlignment = Alignment.Center, modifier = Modifier.padding(horizontal = 6.dp)) {
+                                Text(
+                                    text = if (isUrdu) pref.labelUrdu else pref.labelEnglish,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold,
+                                    color = inkColor
+                                )
+                            }
+                        }
+                    }
+                }
+                if (state.activeVoiceInfo.isNotBlank()) {
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = if (isUrdu) {
+                            "Active awaaz: ${state.activeVoiceInfo}"
+                        } else {
+                            "Active voice: ${state.activeVoiceInfo}"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+                OutlinedButton(
+                    onClick = onPreviewVoice,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(50.dp)
+                        .testTag("preview_voice_button"),
+                    shape = RoundedCornerShape(16.dp)
+                ) {
+                    Icon(Icons.Rounded.VolumeUp, contentDescription = null, modifier = Modifier.size(20.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text(
+                        text = if (isUrdu) "Awaaz Test Karein" else "Preview Voice",
+                        style = MaterialTheme.typography.titleSmall,
+                        fontWeight = FontWeight.Bold
+                    )
                 }
             }
         }

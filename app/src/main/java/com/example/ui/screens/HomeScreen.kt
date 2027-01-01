@@ -40,6 +40,7 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.FlashlightOff
 import androidx.compose.material.icons.rounded.FlashlightOn
 import androidx.compose.material.icons.rounded.Keyboard
+import androidx.compose.material.icons.rounded.PersonSearch
 import androidx.compose.material.icons.rounded.Sms
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.VolumeUp
@@ -61,7 +62,9 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import com.example.domain.ActionCategory
 import com.example.domain.AppLanguage
+import com.example.domain.DeviceContact
 import com.example.domain.VoiceStage
 import com.example.ui.components.LargeQuickActionCard
 import com.example.ui.components.MarwatGradientHeader
@@ -99,6 +102,8 @@ fun HomeScreen(
     onQuickAlarm: () -> Unit,
     onQuickTorch: () -> Unit,
     onQuickApps: () -> Unit,
+    onSelectSuggestedContact: (DeviceContact) -> Unit,
+    onDismissSuggestions: () -> Unit,
     onDismissBanner: () -> Unit
 ) {
     val isUrdu = state.settings.language == AppLanguage.ROMAN_URDU
@@ -302,6 +307,160 @@ fun HomeScreen(
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurface
                     )
+                }
+            }
+        }
+
+        item(key = "contact_suggestions_card") {
+            val suggestionState = state.contactSuggestions
+            AnimatedVisibility(
+                visible = suggestionState != null && suggestionState.suggestions.isNotEmpty(),
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically()
+            ) {
+                suggestionState?.let { suggestions ->
+                    val actionIcon = when (suggestions.actionCategory) {
+                        ActionCategory.WHATSAPP -> Icons.Rounded.Chat
+                        ActionCategory.SMS -> Icons.Rounded.Sms
+                        else -> Icons.Rounded.Call
+                    }
+                    val actionTint = when (suggestions.actionCategory) {
+                        ActionCategory.WHATSAPP -> WhatsAppTeal
+                        ActionCategory.SMS -> SmsBlue
+                        else -> CallGreen
+                    }
+                    val actionSoft = when (suggestions.actionCategory) {
+                        ActionCategory.WHATSAPP -> WhatsAppSoft
+                        ActionCategory.SMS -> SmsSoft
+                        else -> CallGreenSoft
+                    }
+
+                    Surface(
+                        modifier = Modifier
+                            .widthIn(max = 640.dp)
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp)
+                            .padding(top = 12.dp)
+                            .testTag("contact_suggestions_card"),
+                        shape = RoundedCornerShape(24.dp),
+                        color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.5.dp, SaffronGold.copy(alpha = 0.65f)),
+                        shadowElevation = 4.dp
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(36.dp)
+                                            .clip(CircleShape)
+                                            .background(SaffronGoldSoft),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Rounded.PersonSearch,
+                                            contentDescription = null,
+                                            tint = AlarmAmber,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                    Spacer(modifier = Modifier.width(10.dp))
+                                    Column {
+                                        Text(
+                                            text = if (isUrdu) "Kya aap ka matlab ye hai?" else "Did you mean?",
+                                            style = MaterialTheme.typography.titleMedium,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = if (isUrdu) {
+                                                "\"${suggestions.queryName}\" se milte julte naam"
+                                            } else {
+                                                "Similar names for \"${suggestions.queryName}\""
+                                            },
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = onDismissSuggestions,
+                                    modifier = Modifier.testTag("dismiss_suggestions_button")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Rounded.Close,
+                                        contentDescription = if (isUrdu) "Band karein" else "Dismiss",
+                                        modifier = Modifier.size(22.dp)
+                                    )
+                                }
+                            }
+
+                            suggestions.suggestions.forEachIndexed { idx, contact ->
+                                Surface(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(18.dp))
+                                        .clickable { onSelectSuggestedContact(contact) }
+                                        .testTag("suggested_contact_$idx"),
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = actionSoft.copy(alpha = 0.72f),
+                                    border = BorderStroke(1.dp, actionTint.copy(alpha = 0.35f))
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Box(
+                                            modifier = Modifier
+                                                .size(44.dp)
+                                                .clip(CircleShape)
+                                                .background(actionTint),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = actionIcon,
+                                                contentDescription = null,
+                                                tint = Color.White,
+                                                modifier = Modifier.size(22.dp)
+                                            )
+                                        }
+                                        Spacer(modifier = Modifier.width(12.dp))
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = contact.name,
+                                                style = MaterialTheme.typography.titleMedium,
+                                                fontWeight = FontWeight.Bold,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                            Text(
+                                                text = contact.phoneNumber,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Icon(
+                                            imageVector = Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                                            contentDescription = null,
+                                            tint = actionTint,
+                                            modifier = Modifier.size(24.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }

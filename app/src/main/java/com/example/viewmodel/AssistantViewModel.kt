@@ -27,6 +27,7 @@ import com.example.domain.ActionCategory
 import com.example.domain.AppLanguage
 import com.example.domain.AppSettings
 import com.example.domain.CommandParser
+import com.example.domain.ContactSuggestionState
 import com.example.domain.DeviceContact
 import com.example.domain.ParsedCommand
 import com.example.domain.PendingConfirmation
@@ -34,6 +35,7 @@ import com.example.domain.PermissionRequestReason
 import com.example.domain.QuickAppTarget
 import com.example.domain.SimChoice
 import com.example.domain.SimOption
+import com.example.domain.VoicePreference
 import com.example.domain.VoiceStage
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -72,6 +74,8 @@ data class AssistantUiState(
     val reminders: List<ReminderEntity> = emptyList(),
     val installedApps: Set<String> = emptySet(),
     val pendingConfirmation: PendingConfirmation? = null,
+    val contactSuggestions: ContactSuggestionState? = null,
+    val activeVoiceInfo: String = "",
     val permissionRationale: PermissionRequestReason? = null,
     val statusBanner: String? = null
 )
@@ -148,6 +152,9 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
                     else -> state
                 }
             }
+        },
+        onVoiceInfoUpdated = { info ->
+            _uiState.update { it.copy(activeVoiceInfo = info) }
         }
     )
 
@@ -170,9 +177,14 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
 
         viewModelScope.launch {
             settingsRepository.settings.collect { newSettings ->
-                val oldLang = _uiState.value.settings.language
+                val oldSettings = _uiState.value.settings
+                if (oldSettings.language != newSettings.language ||
+                    oldSettings.voicePreference != newSettings.voicePreference
+                ) {
+                    voiceEngine.selectBestVoice(newSettings.language, newSettings.voicePreference)
+                }
                 _uiState.update { state ->
-                    val shouldResetGreeting = oldLang != newSettings.language &&
+                    val shouldResetGreeting = oldSettings.language != newSettings.language &&
                         state.recognizedText.isBlank() &&
                         state.voiceStage == VoiceStage.IDLE
                     state.copy(
@@ -259,10 +271,12 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     private fun startListeningNow() {
+        voiceEngine.stopSpeaking()
         _uiState.update {
             it.copy(
                 voiceStage = VoiceStage.LISTENING,
                 recognizedText = "",
+                contactSuggestions = null,
                 statusBanner = null,
                 isOnline = NetworkHelper.isOnline(appContext)
             )
@@ -301,6 +315,7 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
             it.copy(
                 voiceStage = VoiceStage.THINKING,
                 recognizedText = trimmed,
+                contactSuggestions = null,
                 isOnline = NetworkHelper.isOnline(appContext)
             )
         }
@@ -310,15 +325,15 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
             is ParsedCommand.ToggleTorch -> handleTorchCommand(trimmed, parsed)
             is ParsedCommand.Greeting -> {
                 val reply = pick(
-                    "Wa-Alaikum-Assalam Khan! Main hazir hoon. Call, WhatsApp, SMS, alarm, torch ya koi bhi sawal poochhein.",
-                    "Wa-Alaikum-Assalam Khan! I am ready to help with calls, WhatsApp, SMS, alarms, torch, apps, or any question."
+                    "Wa-Alaikum-Assalam Khan! Ji bolein, kya madad karoon?",
+                    "Wa-Alaikum-Assalam Khan! How can I help you?"
                 )
                 finishAndRespond(trimmed, reply, ActionCategory.SYSTEM)
             }
             is ParsedCommand.AskHelp -> {
                 val reply = pick(
-                    "Aap bol sakte hain: Ali ko call karo, Ami ko WhatsApp par message bhejo ke main aa raha hoon, Subah 7 baje alarm lagao, Torch on karo, ya Facebook kholo.",
-                    "You can say: Call Ali, Send WhatsApp to Ami saying I am coming, Set alarm for 7 AM, Turn torch on, or Open Facebook."
+                    "Aap call, WhatsApp, SMS, alarm, torch ya koi bhi app kholne ko keh sakte hain.",
+                    "Ask me to call, message on WhatsApp, send SMS, set an alarm, toggle torch, or open apps."
                 )
                 finishAndRespond(trimmed, reply, ActionCategory.SYSTEM)
             }
@@ -475,15 +490,27 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
 
         viewModelScope.launch {
             val contacts = ensureContactsLoaded()
-            val matches = ContactsHelper.fuzzyMatch(contacts, cmd.target)
-            if (matches.isEmpty()) {
-                val reply = pick(
-                    "${cmd.target} contacts mein nahi mila. Contacts screen par search karein ya number bolein.",
-                    "Could not find ${cmd.target} in your contacts. Try searching Contacts or speaking the number."
-                )
-                finishAndRespond(raw, reply, ActionCategory.CALL)
-            } else {
-                showCallConfirmation(cmd.target, matches, matches.first(), simSlot)
+            val result = ContactsHelper.searchContacts(contacts, cmd.target)
+            when {
+                result.confidentMatches.isNotEmpty() -> {
+                    showCallConfirmation(cmd.target, result.confidentMatches, result.confidentMatches.first(), simSlot)
+                }
+                result.suggestions.isNotEmpty() -> {
+                    showContactSuggestions(
+                        raw = raw,
+                        queryName = cmd.target,
+                        category = ActionCategory.CALL,
+                        suggestions = result.suggestions,
+                        simSlot = simSlot
+                    )
+                }
+                else -> {
+                    val reply = pick(
+                        "Maaf kijiye, ${cmd.target} contacts mein nahi mila.",
+                        "Sorry, I could not find ${cmd.target} in your contacts."
+                    )
+                    finishAndRespond(raw, reply, ActionCategory.CALL)
+                }
             }
         }
     }
@@ -495,12 +522,13 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
         simSlot: Int
     ) {
         val reply = pick(
-            "${selected.name} ko call karne ke liye tasdeeq karein.",
-            "Please confirm calling ${selected.name}."
+            "${selected.name} ko call karoon?",
+            "Call ${selected.name}?"
         )
         _uiState.update {
             it.copy(
                 voiceStage = VoiceStage.IDLE,
+                contactSuggestions = null,
                 pendingConfirmation = PendingConfirmation.Call(
                     queryName = queryName,
                     matches = matches,
@@ -534,15 +562,27 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
 
         viewModelScope.launch {
             val contacts = ensureContactsLoaded()
-            val matches = ContactsHelper.fuzzyMatch(contacts, cmd.target)
-            if (matches.isEmpty()) {
-                val reply = pick(
-                    "${cmd.target} contacts mein nahi mila. WhatsApp message ke liye sahi naam bolein.",
-                    "Could not find ${cmd.target} in your contacts."
-                )
-                finishAndRespond(raw, reply, ActionCategory.WHATSAPP)
-            } else {
-                showWhatsAppConfirmation(cmd.target, matches, matches.first(), cmd.message)
+            val result = ContactsHelper.searchContacts(contacts, cmd.target)
+            when {
+                result.confidentMatches.isNotEmpty() -> {
+                    showWhatsAppConfirmation(cmd.target, result.confidentMatches, result.confidentMatches.first(), cmd.message)
+                }
+                result.suggestions.isNotEmpty() -> {
+                    showContactSuggestions(
+                        raw = raw,
+                        queryName = cmd.target,
+                        category = ActionCategory.WHATSAPP,
+                        suggestions = result.suggestions,
+                        message = cmd.message
+                    )
+                }
+                else -> {
+                    val reply = pick(
+                        "Maaf kijiye, ${cmd.target} contacts mein nahi mila.",
+                        "Sorry, I could not find ${cmd.target} in your contacts."
+                    )
+                    finishAndRespond(raw, reply, ActionCategory.WHATSAPP)
+                }
             }
         }
     }
@@ -555,12 +595,13 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
     ) {
         val cleanMsg = message.ifBlank { "" }
         val reply = pick(
-            "${selected.name} ke liye WhatsApp message tayyar hai. Tasdeeq karein.",
-            "WhatsApp message for ${selected.name} is ready. Please confirm."
+            "${selected.name} ko WhatsApp message bhejoon?",
+            "Send WhatsApp to ${selected.name}?"
         )
         _uiState.update {
             it.copy(
                 voiceStage = VoiceStage.IDLE,
+                contactSuggestions = null,
                 pendingConfirmation = PendingConfirmation.WhatsApp(
                     queryName = queryName,
                     matches = matches,
@@ -594,15 +635,27 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
 
         viewModelScope.launch {
             val contacts = ensureContactsLoaded()
-            val matches = ContactsHelper.fuzzyMatch(contacts, cmd.target)
-            if (matches.isEmpty()) {
-                val reply = pick(
-                    "${cmd.target} contacts mein nahi mila. SMS ke liye sahi naam bolein.",
-                    "Could not find ${cmd.target} in your contacts."
-                )
-                finishAndRespond(raw, reply, ActionCategory.SMS)
-            } else {
-                showSmsConfirmation(cmd.target, matches, matches.first(), cmd.message)
+            val result = ContactsHelper.searchContacts(contacts, cmd.target)
+            when {
+                result.confidentMatches.isNotEmpty() -> {
+                    showSmsConfirmation(cmd.target, result.confidentMatches, result.confidentMatches.first(), cmd.message)
+                }
+                result.suggestions.isNotEmpty() -> {
+                    showContactSuggestions(
+                        raw = raw,
+                        queryName = cmd.target,
+                        category = ActionCategory.SMS,
+                        suggestions = result.suggestions,
+                        message = cmd.message
+                    )
+                }
+                else -> {
+                    val reply = pick(
+                        "Maaf kijiye, ${cmd.target} contacts mein nahi mila.",
+                        "Sorry, I could not find ${cmd.target} in your contacts."
+                    )
+                    finishAndRespond(raw, reply, ActionCategory.SMS)
+                }
             }
         }
     }
@@ -614,12 +667,13 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
         message: String
     ) {
         val reply = pick(
-            "${selected.name} ko SMS kholne ke liye tasdeeq karein.",
-            "Please confirm opening SMS for ${selected.name}."
+            "${selected.name} ko SMS bhejoon?",
+            "Send SMS to ${selected.name}?"
         )
         _uiState.update {
             it.copy(
                 voiceStage = VoiceStage.IDLE,
+                contactSuggestions = null,
                 pendingConfirmation = PendingConfirmation.Sms(
                     queryName = queryName,
                     matches = matches,
@@ -630,6 +684,52 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
             )
         }
         speakIfEnabled(reply)
+    }
+
+    private fun showContactSuggestions(
+        raw: String,
+        queryName: String,
+        category: ActionCategory,
+        suggestions: List<DeviceContact>,
+        message: String = "",
+        simSlot: Int = defaultSimSlotForNewCall()
+    ) {
+        val reply = pick(
+            "Kya aap ka matlab ye hai? Neeche se sahi naam chunein.",
+            "Did you mean one of these? Tap the right contact below."
+        )
+        _uiState.update {
+            it.copy(
+                voiceStage = VoiceStage.IDLE,
+                contactSuggestions = ContactSuggestionState(
+                    queryName = queryName,
+                    actionCategory = category,
+                    suggestions = suggestions,
+                    message = message,
+                    simSlot = simSlot
+                ),
+                assistantReply = reply
+            )
+        }
+        viewModelScope.launch {
+            historyRepository.logCommand(raw, reply, category)
+        }
+        speakIfEnabled(reply)
+    }
+
+    fun onContactSuggestionSelected(contact: DeviceContact) {
+        val current = _uiState.value.contactSuggestions ?: return
+        _uiState.update { it.copy(contactSuggestions = null) }
+        when (current.actionCategory) {
+            ActionCategory.CALL -> showCallConfirmation(contact.name, listOf(contact), contact, current.simSlot)
+            ActionCategory.WHATSAPP -> showWhatsAppConfirmation(contact.name, listOf(contact), contact, current.message)
+            ActionCategory.SMS -> showSmsConfirmation(contact.name, listOf(contact), contact, current.message)
+            else -> Unit
+        }
+    }
+
+    fun dismissContactSuggestions() {
+        _uiState.update { it.copy(contactSuggestions = null) }
     }
 
     fun selectConfirmationContact(contact: DeviceContact) {
@@ -771,15 +871,17 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
     }
 
     private fun speakIfEnabled(text: String) {
-        if (_uiState.value.settings.voiceReplyEnabled && text.isNotBlank()) {
-            voiceEngine.speak(text, _uiState.value.settings.language)
+        val settings = _uiState.value.settings
+        if (settings.voiceReplyEnabled && text.isNotBlank()) {
+            voiceEngine.speak(text, settings.language, settings.voicePreference)
         }
     }
 
     fun speakCurrentReply() {
         val text = _uiState.value.assistantReply
+        val settings = _uiState.value.settings
         if (text.isNotBlank()) {
-            voiceEngine.speak(text, _uiState.value.settings.language)
+            voiceEngine.speak(text, settings.language, settings.voicePreference)
         }
     }
 
@@ -933,6 +1035,16 @@ class AssistantViewModel(application: Application) : AndroidViewModel(applicatio
 
     fun setLanguage(language: AppLanguage) {
         viewModelScope.launch { settingsRepository.setLanguage(language) }
+    }
+
+    fun setVoicePreference(preference: VoicePreference) {
+        viewModelScope.launch { settingsRepository.setVoicePreference(preference) }
+        voiceEngine.previewVoice(preference, _uiState.value.settings.language)
+    }
+
+    fun previewVoice() {
+        val settings = _uiState.value.settings
+        voiceEngine.previewVoice(settings.voicePreference, settings.language)
     }
 
     fun setVoiceReplyEnabled(enabled: Boolean) {

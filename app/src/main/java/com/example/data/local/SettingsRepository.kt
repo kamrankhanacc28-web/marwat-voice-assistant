@@ -10,6 +10,7 @@ import androidx.datastore.preferences.preferencesDataStore
 import com.example.domain.AppLanguage
 import com.example.domain.AppSettings
 import com.example.domain.SimChoice
+import com.example.domain.VoicePreference
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -20,6 +21,7 @@ class SettingsRepository(private val context: Context) {
     private object Keys {
         val DEFAULT_SIM = stringPreferencesKey("default_sim")
         val LANGUAGE = stringPreferencesKey("language")
+        val VOICE_PREFERENCE = stringPreferencesKey("voice_preference")
         val VOICE_REPLY = booleanPreferencesKey("voice_reply_enabled")
         val LARGE_TEXT = booleanPreferencesKey("large_text_enabled")
     }
@@ -27,9 +29,11 @@ class SettingsRepository(private val context: Context) {
     val settings: Flow<AppSettings> = context.settingsDataStore.data.map { prefs ->
         val simName = prefs[Keys.DEFAULT_SIM] ?: SimChoice.ASK.name
         val langName = prefs[Keys.LANGUAGE] ?: AppLanguage.ROMAN_URDU.name
+        val voicePrefName = prefs[Keys.VOICE_PREFERENCE] ?: VoicePreference.AUTO.name
         AppSettings(
             defaultSim = runCatching { SimChoice.valueOf(simName) }.getOrDefault(SimChoice.ASK),
             language = runCatching { AppLanguage.valueOf(langName) }.getOrDefault(AppLanguage.ROMAN_URDU),
+            voicePreference = runCatching { VoicePreference.valueOf(voicePrefName) }.getOrDefault(VoicePreference.AUTO),
             voiceReplyEnabled = prefs[Keys.VOICE_REPLY] ?: true,
             largeTextEnabled = prefs[Keys.LARGE_TEXT] ?: false
         )
@@ -41,6 +45,10 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setLanguage(language: AppLanguage) {
         context.settingsDataStore.edit { it[Keys.LANGUAGE] = language.name }
+    }
+
+    suspend fun setVoicePreference(preference: VoicePreference) {
+        context.settingsDataStore.edit { it[Keys.VOICE_PREFERENCE] = preference.name }
     }
 
     suspend fun setVoiceReplyEnabled(enabled: Boolean) {
